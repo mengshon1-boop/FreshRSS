@@ -9,13 +9,6 @@ final class GReaderUserIsolationTest extends TestCase {
 	private const TEST_USER_A = 'test_user_a_isolation';
 	private const TEST_USER_B = 'test_user_b_isolation';
 
-	private int $feedIdA = 0;
-	private int $entryIdA = 0;
-	private int $catIdA = 0;
-	private int $feedIdB = 0;
-	private int $entryIdB = 0;
-	private int $catIdB = 0;
-
 	protected function setUp(): void {
 		Minz_ModelPdo::clean();
 		$this->cleanupTestUsers();
@@ -47,193 +40,202 @@ final class GReaderUserIsolationTest extends TestCase {
 		rmdir($dir);
 	}
 
-	public function testUserIsolationAtDatabaseLevel(): void {
+	public function testCrossUserFeedAccessReturnsNullLikeNonExistent(): void {
 		$userA = self::TEST_USER_A;
 		$userB = self::TEST_USER_B;
 
-		Minz_User::setName($userA);
-		$feedNameA = 'User A Tech Feed';
-		$feedUrlA = 'https://example.com/tech_a.xml';
-		$storedFeedIdA = $this->createTestFeed($feedNameA, $feedUrlA);
-		$this->assertGreaterThan(0, $storedFeedIdA, 'Should create feed for user A');
-
-		Minz_ModelPdo::clean();
 		Minz_User::setName($userB);
-		$feedNameB = 'User B News Feed';
-		$feedUrlB = 'https://example.com/news_b.xml';
-		$storedFeedIdB = $this->createTestFeed($feedNameB, $feedUrlB);
-		$this->assertGreaterThan(0, $storedFeedIdB, 'Should create feed for user B');
-
-		Minz_ModelPdo::clean();
-		Minz_User::setName($userA);
-		$feedDAO_A = FreshRSS_Factory::createFeedDao();
-		$feed_A_found = $feedDAO_A->searchById($storedFeedIdA);
-		$this->assertNotNull($feed_A_found, 'User A should find their own feed');
-		$this->assertSame($feedNameA, $feed_A_found->name(), 'Should find correct feed name for user A');
-		$this->assertSame($feedUrlA, $feed_A_found->url(), 'Should find correct feed URL for user A');
-
-		$feed_A_accessing_B = $feedDAO_A->searchById($storedFeedIdB);
-		$this->assertNull($feed_A_accessing_B, 'User A should NOT find user B\'s feed (database isolation)');
-
-		Minz_ModelPdo::clean();
-		Minz_User::setName($userB);
-		$feedDAO_B = FreshRSS_Factory::createFeedDao();
-		$feed_B_found = $feedDAO_B->searchById($storedFeedIdB);
-		$this->assertNotNull($feed_B_found, 'User B should find their own feed');
-		$this->assertSame($feedNameB, $feed_B_found->name(), 'Should find correct feed name for user B');
-		$this->assertSame($feedUrlB, $feed_B_found->url(), 'Should find correct feed URL for user B');
-
-		$feed_B_accessing_A = $feedDAO_B->searchById($storedFeedIdA);
-		$this->assertNull($feed_B_accessing_A, 'User B should NOT find user A\'s feed (database isolation)');
-	}
-
-	public function testEntryIsolationBetweenUsers(): void {
-		$userA = self::TEST_USER_A;
-		$userB = self::TEST_USER_B;
-
-		Minz_User::setName($userA);
-		$feedIdA = $this->createTestFeed('Feed A', 'https://a.example.com/feed.xml');
-		$this->assertGreaterThan(0, $feedIdA);
-		$entryTitleA = 'User A Article: PHP 8.3 Released';
-		$entryIdA = $this->createTestEntry($feedIdA, $entryTitleA, 'Content for user A article');
-		$this->assertGreaterThan(0, $entryIdA);
-
-		Minz_ModelPdo::clean();
-		Minz_User::setName($userB);
-		$feedIdB = $this->createTestFeed('Feed B', 'https://b.example.com/feed.xml');
+		$feedIdB = $this->createTestFeed('User B Secret Feed', 'https://b.example.com/secret.xml');
 		$this->assertGreaterThan(0, $feedIdB);
-		$entryTitleB = 'User B Article: New JavaScript Features';
-		$entryIdB = $this->createTestEntry($feedIdB, $entryTitleB, 'Content for user B article');
-		$this->assertGreaterThan(0, $entryIdB);
 
 		Minz_ModelPdo::clean();
 		Minz_User::setName($userA);
-		$entryDAO_A = FreshRSS_Factory::createEntryDao();
-		$entries_A = $entryDAO_A->listByIds([(string)$entryIdA]);
-		$this->assertCount(1, $entries_A, 'User A should find their own entry');
-		$entry_A = $entries_A[0];
-		$this->assertSame($entryTitleA, $entry_A->title(), 'User A should see their own entry title');
-
-		$entries_A_accessing_B = $entryDAO_A->listByIds([(string)$entryIdB]);
-		$this->assertCount(0, $entries_A_accessing_B, 'User A should NOT find user B\'s entry (database isolation)');
-
-		$entries_A_mixed = $entryDAO_A->listByIds([(string)$entryIdA, (string)$entryIdB, '999999']);
-		$this->assertCount(1, $entries_A_mixed, 'Should only return entries user A owns');
-		$this->assertSame($entryTitleA, $entries_A_mixed[0]->title(), 'Should only return user A\'s entry title');
-
-		Minz_ModelPdo::clean();
-		Minz_User::setName($userB);
-		$entryDAO_B = FreshRSS_Factory::createEntryDao();
-		$entries_B = $entryDAO_B->listByIds([(string)$entryIdB]);
-		$this->assertCount(1, $entries_B, 'User B should find their own entry');
-		$this->assertSame($entryTitleB, $entries_B[0]->title(), 'User B should see their own entry title');
-
-		$entries_B_accessing_A = $entryDAO_B->listByIds([(string)$entryIdA]);
-		$this->assertCount(0, $entries_B_accessing_A, 'User B should NOT find user A\'s entry (database isolation)');
-	}
-
-	public function testCategoryIsolationBetweenUsers(): void {
-		$userA = self::TEST_USER_A;
-		$userB = self::TEST_USER_B;
-
-		Minz_User::setName($userA);
-		$categoryDAO_A = FreshRSS_Factory::createCategoryDao();
-		$catNameA = 'User A Tech Category';
-		$catIdA = $categoryDAO_A->addCategory(['name' => $catNameA]);
-		$this->assertGreaterThan(0, $catIdA, 'Should create category for user A');
-
-		Minz_ModelPdo::clean();
-		Minz_User::setName($userB);
-		$categoryDAO_B = FreshRSS_Factory::createCategoryDao();
-		$catNameB = 'User B News Category';
-		$catIdB = $categoryDAO_B->addCategory(['name' => $catNameB]);
-		$this->assertGreaterThan(0, $catIdB, 'Should create category for user B');
-
-		Minz_ModelPdo::clean();
-		Minz_User::setName($userA);
-		$categoryDAO_A2 = FreshRSS_Factory::createCategoryDao();
-		$cat_A_found = $categoryDAO_A2->searchById($catIdA);
-		$this->assertNotNull($cat_A_found, 'User A should find their own category');
-		$this->assertSame($catNameA, $cat_A_found->name(), 'User A should see their own category name');
-
-		$cat_A_accessing_B = $categoryDAO_A2->searchById($catIdB);
-		$this->assertNull($cat_A_accessing_B, 'User A should NOT find user B\'s category (database isolation)');
-
-		$cat_A_by_name = $categoryDAO_A2->searchByName($catNameA);
-		$this->assertNotNull($cat_A_by_name, 'User A should find category by name');
-		$this->assertSame($catIdA, $cat_A_by_name->id());
-
-		$cat_A_by_name_B = $categoryDAO_A2->searchByName($catNameB);
-		$this->assertNull($cat_A_by_name_B, 'User A should NOT find user B\'s category by name');
-	}
-
-	public function testNonExistentIdsReturnConsistentResults(): void {
-		$userA = self::TEST_USER_A;
-
-		Minz_User::setName($userA);
-		$this->createTestFeed('Existing Feed', 'https://example.com/existing.xml');
+		$feedIdA = $this->createTestFeed('User A Public Feed', 'https://a.example.com/public.xml');
+		$this->assertGreaterThan(0, $feedIdA);
 
 		$feedDAO = FreshRSS_Factory::createFeedDao();
+
+		$ownFeed = $feedDAO->searchById($feedIdA);
+		$this->assertNotNull($ownFeed, 'User A should find their own feed');
+		$this->assertSame('User A Public Feed', $ownFeed->name(), 'User A should see their own feed name');
+		$this->assertSame('https://a.example.com/public.xml', $ownFeed->url(), 'User A should see their own feed URL');
+
+		$crossUserFeed = $feedDAO->searchById($feedIdB);
+		$this->assertNull($crossUserFeed, 'User A accessing user B\'s feed ID should return null');
 
 		$nonExistentFeed1 = $feedDAO->searchById(999999);
 		$nonExistentFeed2 = $feedDAO->searchById(-1);
 		$nonExistentFeed3 = $feedDAO->searchById(0);
 
-		$this->assertNull($nonExistentFeed1, 'Non-existent ID 999999 should return null');
-		$this->assertNull($nonExistentFeed2, 'Non-existent ID -1 should return null');
-		$this->assertNull($nonExistentFeed3, 'Non-existent ID 0 should return null');
+		$this->assertNull($nonExistentFeed1, 'Non-existent feed ID should return null');
+		$this->assertNull($nonExistentFeed2, 'Non-existent feed ID should return null');
+		$this->assertNull($nonExistentFeed3, 'Non-existent feed ID should return null');
+
+		$this->assertSame(
+			$crossUserFeed,
+			$nonExistentFeed1,
+			'Cross-user feed access should return same result as non-existent feed (null)'
+		);
+	}
+
+	public function testCrossUserEntryAccessReturnsEmptyLikeNonExistent(): void {
+		$userA = self::TEST_USER_A;
+		$userB = self::TEST_USER_B;
+
+		Minz_User::setName($userB);
+		$feedIdB = $this->createTestFeed('Feed B', 'https://b.example.com/feed.xml');
+		$entryTitleB = 'User B Confidential: Q4 Financial Results';
+		$entryIdB = $this->createTestEntry($feedIdB, $entryTitleB, 'Sensitive financial data...');
+		$this->assertGreaterThan(0, $entryIdB);
+
+		Minz_ModelPdo::clean();
+		Minz_User::setName($userA);
+		$feedIdA = $this->createTestFeed('Feed A', 'https://a.example.com/feed.xml');
+		$entryTitleA = 'User A Public: Tech News';
+		$entryIdA = $this->createTestEntry($feedIdA, $entryTitleA, 'Public tech news content...');
+		$this->assertGreaterThan(0, $entryIdA);
 
 		$entryDAO = FreshRSS_Factory::createEntryDao();
+
+		$ownEntries = $entryDAO->listByIds([(string)$entryIdA]);
+		$this->assertCount(1, $ownEntries, 'User A should find their own entry');
+		$this->assertSame($entryTitleA, $ownEntries[0]->title(), 'User A should see their own entry title');
+
+		$crossUserEntries = $entryDAO->listByIds([(string)$entryIdB]);
+		$this->assertCount(0, $crossUserEntries, 'User A accessing user B\'s entry ID should return empty array');
 
 		$nonExistentEntries1 = $entryDAO->listByIds(['999999']);
 		$nonExistentEntries2 = $entryDAO->listByIds(['-1', '0', '123456']);
 
 		$this->assertCount(0, $nonExistentEntries1, 'Non-existent entry IDs should return empty array');
-		$this->assertCount(0, $nonExistentEntries2, 'Multiple non-existent entry IDs should return empty array');
+		$this->assertCount(0, $nonExistentEntries2, 'Non-existent entry IDs should return empty array');
 
-		$categoryDAO = FreshRSS_Factory::createCategoryDao();
+		$this->assertEquals(
+			$crossUserEntries,
+			$nonExistentEntries1,
+			'Cross-user entry access should return same result as non-existent entry (empty array)'
+		);
 
-		$nonExistentCat1 = $categoryDAO->searchById(999999);
-		$nonExistentCat2 = $categoryDAO->searchByName('NonExistentCategoryNameXYZ');
+		$mixedEntries = $entryDAO->listByIds([(string)$entryIdA, (string)$entryIdB, '999999']);
+		$this->assertCount(1, $mixedEntries, 'Should only return entries user A owns');
+		$this->assertSame($entryTitleA, $mixedEntries[0]->title(), 'Should only return user A\'s entry title');
 
-		$this->assertNull($nonExistentCat1, 'Non-existent category ID should return null');
-		$this->assertNull($nonExistentCat2, 'Non-existent category name should return null');
+		foreach ($mixedEntries as $entry) {
+			$this->assertStringNotContainsString('User B', $entry->title() ?? '', 'Should never see user B\'s data');
+			$this->assertStringNotContainsString('Confidential', $entry->title() ?? '', 'Should never see user B\'s sensitive data');
+			$this->assertStringNotContainsString('Q4 Financial', $entry->title() ?? '', 'Should never see user B\'s sensitive data');
+		}
 	}
 
-	public function testCrossUserAccessDoesNotLeakData(): void {
+	public function testCrossUserCategoryAccessReturnsNullLikeNonExistent(): void {
 		$userA = self::TEST_USER_A;
 		$userB = self::TEST_USER_B;
 
 		Minz_User::setName($userB);
-		$feedIdB = $this->createTestFeed('User B Private Feed', 'https://b.example.com/private.xml');
-		$entryIdB = $this->createTestEntry($feedIdB, 'User B Private Article', 'Sensitive content only for user B');
 		$categoryDAO_B = FreshRSS_Factory::createCategoryDao();
-		$catIdB = $categoryDAO_B->addCategory(['name' => 'User B Private Category']);
+		$catNameB = 'User B Private Projects';
+		$catIdB = $categoryDAO_B->addCategory(['name' => $catNameB]);
+		$this->assertGreaterThan(0, $catIdB);
 
 		Minz_ModelPdo::clean();
 		Minz_User::setName($userA);
-
-		$feedDAO_A = FreshRSS_Factory::createFeedDao();
-		$feed = $feedDAO_A->searchById($feedIdB);
-		$this->assertNull($feed, 'Accessing another user\'s feed ID should return null (not false, not empty object)');
-
-		$entryDAO_A = FreshRSS_Factory::createEntryDao();
-		$entries = $entryDAO_A->listByIds([(string)$entryIdB]);
-		$this->assertCount(0, $entries, 'Accessing another user\'s entry ID should return empty array');
-		foreach ($entries as $entry) {
-			$this->assertStringNotContainsString('User B', $entry->title() ?? '', 'Should never see user B\'s data');
-			$this->assertStringNotContainsString('Private', $entry->title() ?? '', 'Should never see user B\'s data');
-		}
-
 		$categoryDAO_A = FreshRSS_Factory::createCategoryDao();
-		$cat = $categoryDAO_A->searchById($catIdB);
-		$this->assertNull($cat, 'Accessing another user\'s category ID should return null');
+		$catNameA = 'User A Public Categories';
+		$catIdA = $categoryDAO_A->addCategory(['name' => $catNameA]);
+		$this->assertGreaterThan(0, $catIdA);
 
-		$catByName = $categoryDAO_A->searchByName('User B Private Category');
-		$this->assertNull($catByName, 'Accessing another user\'s category by name should return null');
+		$ownCatById = $categoryDAO_A->searchById($catIdA);
+		$this->assertNotNull($ownCatById, 'User A should find their own category by ID');
+		$this->assertSame($catNameA, $ownCatById->name(), 'User A should see their own category name');
+
+		$ownCatByName = $categoryDAO_A->searchByName($catNameA);
+		$this->assertNotNull($ownCatByName, 'User A should find their own category by name');
+		$this->assertSame($catIdA, $ownCatByName->id(), 'User A should get correct category ID');
+
+		$crossUserCatById = $categoryDAO_A->searchById($catIdB);
+		$this->assertNull($crossUserCatById, 'User A accessing user B\'s category ID should return null');
+
+		$crossUserCatByName = $categoryDAO_A->searchByName($catNameB);
+		$this->assertNull($crossUserCatByName, 'User A accessing user B\'s category by name should return null');
+
+		$nonExistentCat1 = $categoryDAO_A->searchById(999999);
+		$nonExistentCat2 = $categoryDAO_A->searchByName('NonExistentCategoryNameXYZ123');
+
+		$this->assertNull($nonExistentCat1, 'Non-existent category ID should return null');
+		$this->assertNull($nonExistentCat2, 'Non-existent category name should return null');
+
+		$this->assertSame(
+			$crossUserCatById,
+			$nonExistentCat1,
+			'Cross-user category access should return same result as non-existent category (null)'
+		);
 	}
 
-	public function testNormalUserCanAccessOwnData(): void {
+	public function testFeedIdValidationConsistency(): void {
+		$userA = self::TEST_USER_A;
+		$userB = self::TEST_USER_B;
+
+		Minz_User::setName($userB);
+		$feedIdB = $this->createTestFeed('User B Feed', 'https://b.example.com/feed.xml');
+		$this->assertGreaterThan(0, $feedIdB);
+
+		Minz_ModelPdo::clean();
+		Minz_User::setName($userA);
+		$feedIdA = $this->createTestFeed('User A Feed', 'https://a.example.com/feed.xml');
+		$this->assertGreaterThan(0, $feedIdA);
+
+		$feedDAO = FreshRSS_Factory::createFeedDao();
+
+		$validFeed = $feedDAO->searchById($feedIdA);
+		$this->assertNotNull($validFeed);
+
+		$crossUserFeed = $feedDAO->searchById($feedIdB);
+		$nonExistentFeed = $feedDAO->searchById(999999);
+
+		$this->assertNull($crossUserFeed, 'Cross-user feed ID should return null');
+		$this->assertNull($nonExistentFeed, 'Non-existent feed ID should return null');
+
+		$this->assertSame(
+			$crossUserFeed,
+			$nonExistentFeed,
+			'Cross-user and non-existent feed IDs should both return null - no information leakage'
+		);
+	}
+
+	public function testEntryIdValidationConsistency(): void {
+		$userA = self::TEST_USER_A;
+		$userB = self::TEST_USER_B;
+
+		Minz_User::setName($userB);
+		$feedIdB = $this->createTestFeed('Feed B', 'https://b.example.com/feed.xml');
+		$entryIdB = $this->createTestEntry($feedIdB, 'User B Entry', 'Content B');
+		$this->assertGreaterThan(0, $entryIdB);
+
+		Minz_ModelPdo::clean();
+		Minz_User::setName($userA);
+		$feedIdA = $this->createTestFeed('Feed A', 'https://a.example.com/feed.xml');
+		$entryIdA = $this->createTestEntry($feedIdA, 'User A Entry', 'Content A');
+		$this->assertGreaterThan(0, $entryIdA);
+
+		$entryDAO = FreshRSS_Factory::createEntryDao();
+
+		$validEntries = $entryDAO->listByIds([(string)$entryIdA]);
+		$this->assertCount(1, $validEntries);
+
+		$crossUserEntries = $entryDAO->listByIds([(string)$entryIdB]);
+		$nonExistentEntries = $entryDAO->listByIds(['999999']);
+
+		$this->assertCount(0, $crossUserEntries, 'Cross-user entry IDs should return empty array');
+		$this->assertCount(0, $nonExistentEntries, 'Non-existent entry IDs should return empty array');
+
+		$this->assertEquals(
+			$crossUserEntries,
+			$nonExistentEntries,
+			'Cross-user and non-existent entry IDs should both return empty array - no information leakage'
+		);
+	}
+
+	public function testNormalUserCanAccessOwnDataSuccessfully(): void {
 		$userA = self::TEST_USER_A;
 
 		Minz_User::setName($userA);
@@ -243,12 +245,12 @@ final class GReaderUserIsolationTest extends TestCase {
 		$feedId = $this->createTestFeed($feedName, $feedUrl);
 		$this->assertGreaterThan(0, $feedId);
 
-		$entryTitle = 'My Article: FreshRSS Tips';
-		$entryId = $this->createTestEntry($feedId, $entryTitle, 'My personal article content');
+		$entryTitle = 'My Article: FreshRSS Tips and Tricks';
+		$entryId = $this->createTestEntry($feedId, $entryTitle, 'FreshRSS is a great RSS aggregator...');
 		$this->assertGreaterThan(0, $entryId);
 
 		$categoryDAO = FreshRSS_Factory::createCategoryDao();
-		$catName = 'My Tech Category';
+		$catName = 'My Tech Articles';
 		$catId = $categoryDAO->addCategory(['name' => $catName]);
 		$this->assertGreaterThan(0, $catId);
 
@@ -270,12 +272,16 @@ final class GReaderUserIsolationTest extends TestCase {
 		$cat = $categoryDAO2->searchById($catId);
 		$this->assertNotNull($cat, 'Should find own category');
 		$this->assertSame($catName, $cat->name(), 'Should see own category name');
+
+		$catByName = $categoryDAO2->searchByName($catName);
+		$this->assertNotNull($catByName, 'Should find own category by name');
+		$this->assertSame($catId, $catByName->id(), 'Should get correct category ID');
 	}
 
 	/**
 	 * @return list<array{int}>
 	 */
-	public static function provideInvalidFeedIds(): array {
+	public static function provideInvalidIds(): array {
 		return [
 			[0],
 			[-1],
@@ -285,15 +291,80 @@ final class GReaderUserIsolationTest extends TestCase {
 		];
 	}
 
-	#[DataProvider('provideInvalidFeedIds')]
-	public function testInvalidFeedIdsReturnNullConsistently(int $invalidId): void {
+	#[DataProvider('provideInvalidIds')]
+	public function testInvalidIdsReturnConsistentResults(int $invalidId): void {
 		$userA = self::TEST_USER_A;
 		Minz_User::setName($userA);
 
 		$feedDAO = FreshRSS_Factory::createFeedDao();
-		$result = $feedDAO->searchById($invalidId);
+		$feedResult = $feedDAO->searchById($invalidId);
+		$this->assertNull($feedResult, "Invalid feed ID $invalidId should return null");
 
-		$this->assertNull($result, "Feed ID $invalidId should consistently return null");
+		$categoryDAO = FreshRSS_Factory::createCategoryDao();
+		$catResult = $categoryDAO->searchById($invalidId);
+		$this->assertNull($catResult, "Invalid category ID $invalidId should return null");
+
+		$entryDAO = FreshRSS_Factory::createEntryDao();
+		$entryResult = $entryDAO->listByIds([(string)$invalidId]);
+		$this->assertCount(0, $entryResult, "Invalid entry ID $invalidId should return empty array");
+	}
+
+	public function testCrossUserAccessDoesNotLeakAnyData(): void {
+		$userA = self::TEST_USER_A;
+		$userB = self::TEST_USER_B;
+
+		Minz_User::setName($userB);
+		$feedIdB = $this->createTestFeed(
+			'User B Super Secret Feed: Project X',
+			'https://secret-b.example.com/project-x.xml'
+		);
+		$entryIdB = $this->createTestEntry(
+			$feedIdB,
+			'User B Confidential: Project X Launch Date Q1 2025',
+			'Highly sensitive content about Project X...'
+		);
+		$categoryDAO_B = FreshRSS_Factory::createCategoryDao();
+		$catIdB = $categoryDAO_B->addCategory(['name' => 'User B Top Secret Projects']);
+
+		Minz_ModelPdo::clean();
+		Minz_User::setName($userA);
+
+		$feedDAO_A = FreshRSS_Factory::createFeedDao();
+		$feed = $feedDAO_A->searchById($feedIdB);
+		$this->assertNull(
+			$feed,
+			'Accessing another user\'s feed ID should return null - no feed name leakage'
+		);
+
+		$entryDAO_A = FreshRSS_Factory::createEntryDao();
+		$entries = $entryDAO_A->listByIds([(string)$entryIdB]);
+		$this->assertCount(
+			0,
+			$entries,
+			'Accessing another user\'s entry ID should return empty array - no entry title leakage'
+		);
+		foreach ($entries as $entry) {
+			$this->fail('Should never reach here - no entries should be returned');
+		}
+
+		$categoryDAO_A = FreshRSS_Factory::createCategoryDao();
+		$cat = $categoryDAO_A->searchById($catIdB);
+		$this->assertNull(
+			$cat,
+			'Accessing another user\'s category ID should return null - no category name leakage'
+		);
+
+		$catByName = $categoryDAO_A->searchByName('User B Top Secret Projects');
+		$this->assertNull(
+			$catByName,
+			'Accessing another user\'s category by name should return null - no category name leakage'
+		);
+
+		$feedByUrl = $feedDAO_A->searchByUrl('https://secret-b.example.com/project-x.xml');
+		$this->assertNull(
+			$feedByUrl,
+			'Accessing another user\'s feed by URL should return null - no feed data leakage'
+		);
 	}
 
 	private function createTestFeed(string $name, string $url): int {
@@ -305,7 +376,7 @@ final class GReaderUserIsolationTest extends TestCase {
 			'category' => FreshRSS_CategoryDAO::DEFAULTCATEGORYID,
 			'name' => $name,
 			'website' => 'https://example.com',
-			'description' => 'Test feed',
+			'description' => 'Test feed for isolation testing',
 			'lastUpdate' => time(),
 			'priority' => FreshRSS_Feed::PRIORITY_MAIN_STREAM,
 			'pathEntries' => '',

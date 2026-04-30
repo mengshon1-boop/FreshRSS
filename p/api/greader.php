@@ -439,6 +439,8 @@ final class GReaderAPI {
 						continue;
 					}
 					$feedId = (int)$streamUrl;
+					$feed = $feedDAO->searchById($feedId);
+					$feedId = $feed === null ? -1 : $feed->id();
 				} else {
 					$streamUrl = htmlspecialchars($streamUrl, ENT_COMPAT, 'UTF-8');
 					$feed = $feedDAO->searchByUrl($streamUrl);
