@@ -610,10 +610,14 @@ final class GReaderAPI {
 		string $filter_target, string $exclude_target, int $start_time, int $stop_time): array {
 		switch ($type) {
 			case 'f':	//feed
+				$feedDAO = FreshRSS_Factory::createFeedDao();
 				if ($streamId != '' && is_string($streamId) && !is_numeric($streamId)) {
-					$feedDAO = FreshRSS_Factory::createFeedDao();
 					$streamId = htmlspecialchars($streamId, ENT_COMPAT, 'UTF-8');
 					$feed = $feedDAO->searchByUrl($streamId);
+					$streamId = $feed === null ? -1 : $feed->id();
+				} elseif (is_numeric($streamId)) {
+					$streamId = (int)$streamId;
+					$feed = $feedDAO->searchById($streamId);
 					$streamId = $feed === null ? -1 : $feed->id();
 				}
 				break;
@@ -1039,7 +1043,13 @@ TXT;
 				self::badRequest();
 			}
 			$f_id = (int)$f_id;
-			$entryDAO->markReadFeed($f_id, $olderThanId);
+			$feedDAO = FreshRSS_Factory::createFeedDao();
+			$feed = $feedDAO->searchById($f_id);
+			if ($feed !== null) {
+				$entryDAO->markReadFeed($f_id, $olderThanId);
+			} else {
+				self::badRequest();
+			}
 		} elseif (str_starts_with($streamId, 'user/-/label/')) {
 			$c_name = substr($streamId, 13);
 			$c_name = htmlspecialchars($c_name, ENT_COMPAT, 'UTF-8');
