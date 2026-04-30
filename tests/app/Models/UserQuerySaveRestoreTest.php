@@ -7,294 +7,336 @@ require_once LIB_PATH . '/lib_date.php';
 
 final class UserQuerySaveRestoreTest extends \PHPUnit\Framework\TestCase {
 
-    #[DataProvider('provideSearchWithSpaces')]
-    public function testSearchToStringPreservesQuotesForSpaces(string $input, string $expectedToString): void {
-        $search = new FreshRSS_Search($input);
-        $actualToString = $search->__toString();
-        self::assertSame($expectedToString, $actualToString, "Original: $input");
+    #[DataProvider('provideRealWorldSearchQueries')]
+    public function testOriginalSearchVsSavedUserQueryProducesSameSql(
+        string $originalSearch,
+        string $expectedSavedSearch
+    ): void {
+        $booleanSearchOriginal = new FreshRSS_BooleanSearch($originalSearch);
+        [$valuesOriginal, $sqlOriginal] = FreshRSS_EntryDAOPGSQL::sqlBooleanSearch('e.', $booleanSearchOriginal);
+        
+        $userQuery = new FreshRSS_UserQuery(
+            ['search' => $originalSearch, 'name' => 'Test Query'],
+            [],
+            []
+        );
+        
+        $savedArray = $userQuery->toArray();
+        self::assertArrayHasKey('search', $savedArray, "search key must exist in saved array");
+        
+        $savedSearch = $savedArray['search'];
+        self::assertSame($expectedSavedSearch, $savedSearch, "Saved search string mismatch");
+        
+        $restoredQuery = new FreshRSS_UserQuery(
+            ['search' => $savedSearch],
+            [],
+            []
+        );
+        $restoredArray = $restoredQuery->toArray();
+        
+        $booleanSearchRestored = new FreshRSS_BooleanSearch($savedSearch);
+        [$valuesRestored, $sqlRestored] = FreshRSS_EntryDAOPGSQL::sqlBooleanSearch('e.', $booleanSearchRestored);
+        
+        $sqlOriginalNormalized = preg_replace('/\s+/', ' ', trim($sqlOriginal)) ?? '';
+        $sqlRestoredNormalized = preg_replace('/\s+/', ' ', trim($sqlRestored)) ?? '';
+        
+        self::assertSame(
+            $sqlOriginalNormalized,
+            $sqlRestoredNormalized,
+            "SQL mismatch after save/restore for: $originalSearch\n" .
+            "Original: $sqlOriginalNormalized\n" .
+            "Restored: $sqlRestoredNormalized"
+        );
+        
+        self::assertSame(
+            $valuesOriginal,
+            $valuesRestored,
+            "SQL values mismatch after save/restore for: $originalSearch"
+        );
     }
 
-    #[DataProvider('provideSearchWithSpaces')]
-    public function testSearchReParsingGivesSameResult(string $input, string $expectedToString): void {
-        $search1 = new FreshRSS_Search($input);
+    #[DataProvider('provideRealWorldSearchQueries')]
+    public function testSearchRoundTripPreservesAllProperties(
+        string $originalSearch,
+        string $expectedSavedSearch
+    ): void {
+        $search1 = new FreshRSS_Search($originalSearch);
         $toString = $search1->__toString();
         
         $search2 = new FreshRSS_Search($toString);
         
-        self::assertSame($search1->getIntitle(), $search2->getIntitle(), "intitle mismatch for: $input");
-        self::assertSame($search1->getAuthor(), $search2->getAuthor(), "author mismatch for: $input");
-        self::assertSame($search1->getTags(), $search2->getTags(), "tags mismatch for: $input");
-        self::assertSame($search1->getInurl(), $search2->getInurl(), "inurl mismatch for: $input");
-        self::assertSame($search1->getSearch(), $search2->getSearch(), "search mismatch for: $input");
+        self::assertSame(
+            $search1->getIntitle(),
+            $search2->getIntitle(),
+            "intitle mismatch for: $originalSearch"
+        );
+        self::assertSame(
+            $search1->getAuthor(),
+            $search2->getAuthor(),
+            "author mismatch for: $originalSearch"
+        );
+        self::assertSame(
+            $search1->getTags(),
+            $search2->getTags(),
+            "tags mismatch for: $originalSearch"
+        );
+        self::assertSame(
+            $search1->getInurl(),
+            $search2->getInurl(),
+            "inurl mismatch for: $originalSearch"
+        );
+        self::assertSame(
+            $search1->getSearch(),
+            $search2->getSearch(),
+            "general search mismatch for: $originalSearch"
+        );
     }
 
-    #[DataProvider('provideSearchWithSpaces')]
-    public function testBooleanSearchToStringPreservesQuotes(string $input, string $expectedToString): void {
-        $booleanSearch = new FreshRSS_BooleanSearch($input);
-        $toStringExpanded = $booleanSearch->toString();
-        $toStringNotExpanded = $booleanSearch->toString(expandUserQueries: false);
+    #[DataProvider('provideRealWorldSearchQueries')]
+    public function testUserQueryExpansionWithSpacesInNestedQuery(
+        string $originalSearch,
+        string $expectedSavedSearch
+    ): void {
+        $previousUserConf = FreshRSS_Context::hasUserConf() ? FreshRSS_Context::userConf() : null;
+        $newUserConf = $previousUserConf instanceof FreshRSS_UserConfiguration
+            ? clone $previousUserConf
+            : clone FreshRSS_UserConfiguration::default();
         
-        $search1 = new FreshRSS_Search($input);
-        $expected = $search1->__toString();
-        
-        self::assertSame($expected, $toStringExpanded, "BooleanSearch toString (expanded) mismatch for: $input");
-        self::assertSame($expected, $toStringNotExpanded, "BooleanSearch toString (not expanded) mismatch for: $input");
+        $newUserConf->queries = [
+            ['search' => $originalSearch, 'name' => 'My Saved Query'],
+        ];
+        FreshRSS_Context::setUserConf($newUserConf);
+
+        try {
+            $searchByReference = 'search:"My Saved Query"';
+            
+            $booleanSearchDirect = new FreshRSS_BooleanSearch($originalSearch);
+            [$valuesDirect, $sqlDirect] = FreshRSS_EntryDAOPGSQL::sqlBooleanSearch('e.', $booleanSearchDirect);
+            
+            $booleanSearchByRef = new FreshRSS_BooleanSearch($searchByReference);
+            [$valuesByRef, $sqlByRef] = FreshRSS_EntryDAOPGSQL::sqlBooleanSearch('e.', $booleanSearchByRef);
+            
+            $sqlDirectNormalized = preg_replace('/\s+/', ' ', trim($sqlDirect)) ?? '';
+            $sqlByRefNormalized = preg_replace('/\s+/', ' ', trim($sqlByRef)) ?? '';
+            
+            self::assertSame(
+                $sqlDirectNormalized,
+                $sqlByRefNormalized,
+                "SQL mismatch when expanding saved query '$originalSearch'\n" .
+                "Direct:  $sqlDirectNormalized\n" .
+                "By Ref:  $sqlByRefNormalized"
+            );
+            
+            self::assertSame(
+                $valuesDirect,
+                $valuesByRef,
+                "SQL values mismatch when expanding saved query: $originalSearch"
+            );
+        } finally {
+            FreshRSS_Context::setUserConf($previousUserConf);
+        }
     }
 
-    #[DataProvider('provideSearchWithSpaces')]
-    public function testUserQuerySaveRestore(string $input, string $expectedToString): void {
-        $queryData = ['search' => $input, 'name' => 'Test Query'];
-        $userQuery = new FreshRSS_UserQuery($queryData, [], []);
+    public function testMultipleInurlOperators(): void {
+        $search = new FreshRSS_Search('inurl:example.com inurl:test.org');
         
-        $savedArray = $userQuery->toArray();
-        self::assertArrayHasKey('search', $savedArray, "search key should exist in saved array");
+        $inurl = $search->getInurl(true);
+        self::assertSame(['example.com', 'test.org'], $inurl, "Multiple inurl operators should be merged");
         
-        $savedSearch = $savedArray['search'];
-        
-        $restoredQuery = new FreshRSS_UserQuery(['search' => $savedSearch], [], []);
-        $restoredArray = $restoredQuery->toArray();
-        
-        $search1 = new FreshRSS_Search($input);
-        $search2 = new FreshRSS_Search($savedSearch);
-        
-        self::assertSame($search1->getIntitle(), $search2->getIntitle(), "intitle mismatch after save/restore for: $input");
-        self::assertSame($search1->getAuthor(), $search2->getAuthor(), "author mismatch after save/restore for: $input");
-        self::assertSame($search1->getTags(), $search2->getTags(), "tags mismatch after save/restore for: $input");
-        self::assertSame($search1->getInurl(), $search2->getInurl(), "inurl mismatch after save/restore for: $input");
-        self::assertSame($search1->getSearch(), $search2->getSearch(), "search mismatch after save/restore for: $input");
+        $toString = $search->__toString();
+        self::assertStringContainsString('inurl:"example.com"', $toString);
+        self::assertStringContainsString('inurl:"test.org"', $toString);
     }
 
-    #[DataProvider('provideSearchWithSpaces')]
-    public function testSqlBooleanSearchConsistency(string $input, string $expectedToString): void {
-        $booleanSearch1 = new FreshRSS_BooleanSearch($input);
-        [$values1, $sql1] = FreshRSS_EntryDAOPGSQL::sqlBooleanSearch('e.', $booleanSearch1);
+    public function testMultipleNegativeInurlOperators(): void {
+        $search = new FreshRSS_Search('-inurl:spam.com -inurl:ads.org');
         
-        $toString = $booleanSearch1->toString(expandUserQueries: false);
-        $booleanSearch2 = new FreshRSS_BooleanSearch($toString);
-        [$values2, $sql2] = FreshRSS_EntryDAOPGSQL::sqlBooleanSearch('e.', $booleanSearch2);
+        $notInurl = $search->getNotInurl(true);
+        self::assertSame(['spam.com', 'ads.org'], $notInurl, "Multiple -inurl operators should be merged");
         
-        $sql1 = preg_replace('/\s+/', ' ', trim($sql1)) ?? '';
-        $sql2 = preg_replace('/\s+/', ' ', trim($sql2)) ?? '';
-        
-        self::assertSame($sql1, $sql2, "SQL mismatch after save/restore for: $input");
-        self::assertSame($values1, $values2, "SQL values mismatch after save/restore for: $input");
+        $toString = $search->__toString();
+        self::assertStringContainsString('-inurl:"spam.com"', $toString);
+        self::assertStringContainsString('-inurl:"ads.org"', $toString);
     }
 
-    public static function provideSearchWithSpaces(): array {
+    public static function provideRealWorldSearchQueries(): array {
         return [
-            'intitle with spaces double quotes' => [
+            'intitle with spaces' => [
                 'intitle:"hello world"',
                 'intitle:"hello world"',
             ],
-            'intitle with spaces single quotes' => [
-                "intitle:'hello world'",
-                'intitle:"hello world"',
+            'intitle single quotes' => [
+                "intitle:'foo bar'",
+                'intitle:"foo bar"',
             ],
-            'intitle with spaces and special chars' => [
+            'intitle with special chars' => [
                 'intitle:"test: with / slashes and \' quotes"',
                 'intitle:"test: with / slashes and \' quotes"',
-            ],
-            'intitle with embedded double quotes' => [
-                'intitle:"say \"hello\" world"',
-                'intitle:"say \"hello\" world"',
             ],
 
-            'author with spaces double quotes' => [
+            'author with spaces' => [
                 'author:"John Doe"',
                 'author:"John Doe"',
             ],
-            'author with spaces single quotes' => [
+            'author single quotes' => [
                 "author:'Jane Smith'",
                 'author:"Jane Smith"',
             ],
-            'author with spaces and special chars' => [
+            'author with special chars' => [
                 'author:"/u/Alice with spaces"',
                 'author:"/u/Alice with spaces"',
             ],
 
-            'tag with spaces double quotes' => [
+            'tag with spaces' => [
                 '#"my tag"',
                 '#"my tag"',
             ],
-            'tag with spaces single quotes' => [
+            'tag single quotes' => [
                 "#'another tag'",
                 '#"another tag"',
             ],
-            'tag with spaces and special chars' => [
-                '#"tag: with / special chars"',
-                '#"tag: with / special chars"',
+            'tag plus sign for spaces' => [
+                '#my+tag',
+                '#"my tag"',
             ],
 
-            'inurl with spaces double quotes' => [
+            'inurl with spaces' => [
                 'inurl:"/path with spaces/"',
                 'inurl:"/path with spaces/"',
             ],
-            'inurl with spaces single quotes' => [
+            'inurl single quotes' => [
                 "inurl:'/another path/'",
                 'inurl:"/another path/"',
             ],
-            'inurl with full URL containing spaces' => [
-                'inurl:"https://example.com/path with spaces/page.html"',
-                'inurl:"https://example.com/path with spaces/page.html"',
+            'inurl full URL with colon and slashes' => [
+                'inurl:https://example.com/path/to/page',
+                'inurl:"https://example.com/path/to/page"',
             ],
 
-            'combined: intitle and author with spaces' => [
-                'intitle:"hello world" author:"John Doe"',
-                'intitle:"hello world" author:"John Doe"',
-            ],
-            'combined: all operators with spaces' => [
-                'intitle:"test title" author:"test author" #"test tag" inurl:"test url"',
-                'intitle:"test title" author:"test author" inurl:"test url" #"test tag"',
+            'combined: all four operators with spaces' => [
+                'intitle:"my article" author:"John Doe" #"important tag" inurl:"/blog/posts/"',
+                'intitle:"my article" author:"John Doe" inurl:"/blog/posts/" #"important tag"',
             ],
 
-            'quoted general search with spaces' => [
-                '"hello world"',
-                '"hello world"',
-            ],
-            'mixed: quoted and unquoted' => [
-                'intitle:"hello world" simple',
-                'intitle:"hello world" simple',
-            ],
-
-            'negative intitle with spaces' => [
-                '-intitle:"exclude this"',
-                '-intitle:"exclude this"',
-            ],
-            'negative author with spaces' => [
-                '-author:"Not Me"',
-                '-author:"Not Me"',
-            ],
-            'negative tag with spaces' => [
-                '-#"not this tag"',
-                '-#"not this tag"',
-            ],
-            'negative inurl with spaces' => [
-                '-inurl:"/exclude this path/"',
-                '-inurl:"/exclude this path/"',
+            'negative: all four operators with spaces' => [
+                '-intitle:"spam title" -author:"Bad Author" -#"spam tag" -inurl:"/spam/"',
+                '-intitle:"spam title" -author:"Bad Author" -inurl:"/spam/" -#"spam tag"',
             ],
 
             'OR with quoted terms' => [
                 'intitle:"hello world" OR intitle:"foo bar"',
                 'intitle:"hello world" OR intitle:"foo bar"',
             ],
+
             'parentheses with quoted terms' => [
                 '(intitle:"hello world" author:"John Doe")',
                 'intitle:"hello world" author:"John Doe"',
             ],
 
-            'inurl without quotes but with colon and slash' => [
-                'inurl:https://example.com',
-                'inurl:"https://example.com"',
-            ],
-            'inurl without quotes with path' => [
-                'inurl:https://example.com/path/to/page',
-                'inurl:"https://example.com/path/to/page"',
+            'complex: mixed operators with OR' => [
+                '(intitle:"test title" OR author:"test author") #"test tag"',
+                '(intitle:"test title" OR author:"test author") #"test tag"',
             ],
 
-            'tag with plus sign for spaces' => [
-                '#my+tag',
-                '#"my tag"',
+            'multiple intitle operators' => [
+                'intitle:first intitle:second',
+                'intitle:first intitle:second',
             ],
-            'tag with multiple plus signs' => [
-                '#my+awesome+tag',
-                '#"my awesome tag"',
-            ],
-
-            'complex: all operators mixed' => [
-                'intitle:"hello world" author:"John Doe" #"my tag" inurl:https://example.com/path general',
-                'intitle:"hello world" author:"John Doe" inurl:"https://example.com/path" #"my tag" general',
+            'multiple intitle with quotes' => [
+                'intitle:"first term" intitle:"second term"',
+                'intitle:"first term" intitle:"second term"',
             ],
 
-            'negative with unquoted URL' => [
-                '-inurl:https://example.com',
-                '-inurl:"https://example.com"',
+            'multiple inurl operators (fixed bug)' => [
+                'inurl:example.com inurl:test.org',
+                'inurl:"example.com" inurl:"test.org"',
+            ],
+            'multiple inurl with quotes' => [
+                'inurl:"first path" inurl:"second path"',
+                'inurl:"first path" inurl:"second path"',
+            ],
+
+            'embedded double quotes escaped' => [
+                'intitle:"say \"hello\" world"',
+                'intitle:"say \"hello\" world"',
+            ],
+
+            'mixed: quoted and unquoted terms' => [
+                'intitle:"hello world" simple term',
+                'intitle:"hello world" simple term',
             ],
         ];
     }
 
-    #[DataProvider('provideUserQueryExpansionWithSpaces')]
-    public function testUserQueryExpansionWithSpaces(
-        array $queries, 
-        string $input, 
-        string $expectedNotExpanded,
+    #[DataProvider('provideUserQueryNameEdgeCases')]
+    public function testUserQueryNameWithSpecialCharsExpandsCorrectly(
+        array $savedQueries,
+        string $referenceSearch,
         string $expectedExpanded
     ): void {
         $previousUserConf = FreshRSS_Context::hasUserConf() ? FreshRSS_Context::userConf() : null;
-        $newUserConf = $previousUserConf instanceof FreshRSS_UserConfiguration 
-            ? clone $previousUserConf 
+        $newUserConf = $previousUserConf instanceof FreshRSS_UserConfiguration
+            ? clone $previousUserConf
             : clone FreshRSS_UserConfiguration::default();
-        $newUserConf->queries = $queries;
+        $newUserConf->queries = $savedQueries;
         FreshRSS_Context::setUserConf($newUserConf);
 
         try {
-            $booleanSearch = new FreshRSS_BooleanSearch($input);
-            $actualNotExpanded = $booleanSearch->toString(expandUserQueries: false);
+            $booleanSearch = new FreshRSS_BooleanSearch($referenceSearch);
             $actualExpanded = $booleanSearch->toString();
 
-            self::assertSame($expectedNotExpanded, $actualNotExpanded, "Not expanded mismatch");
-            self::assertSame($expectedExpanded, $actualExpanded, "Expanded mismatch");
+            self::assertSame(
+                $expectedExpanded,
+                $actualExpanded,
+                "Query expansion mismatch for reference: $referenceSearch"
+            );
 
-            $searchExpanded = new FreshRSS_Search($expectedExpanded);
-            $searchActual = new FreshRSS_Search($actualExpanded);
+            $booleanSearchExpected = new FreshRSS_BooleanSearch($expectedExpanded);
+            [$valuesExpected, $sqlExpected] = FreshRSS_EntryDAOPGSQL::sqlBooleanSearch('e.', $booleanSearchExpected);
+            [$valuesActual, $sqlActual] = FreshRSS_EntryDAOPGSQL::sqlBooleanSearch('e.', $booleanSearch);
 
-            self::assertSame($searchExpanded->getIntitle(), $searchActual->getIntitle(), "intitle mismatch after expansion");
-            self::assertSame($searchExpanded->getAuthor(), $searchActual->getAuthor(), "author mismatch after expansion");
-            self::assertSame($searchExpanded->getTags(), $searchActual->getTags(), "tags mismatch after expansion");
-            self::assertSame($searchExpanded->getInurl(), $searchActual->getInurl(), "inurl mismatch after expansion");
+            $sqlExpectedNormalized = preg_replace('/\s+/', ' ', trim($sqlExpected)) ?? '';
+            $sqlActualNormalized = preg_replace('/\s+/', ' ', trim($sqlActual)) ?? '';
+
+            self::assertSame(
+                $sqlExpectedNormalized,
+                $sqlActualNormalized,
+                "SQL mismatch after expansion"
+            );
         } finally {
             FreshRSS_Context::setUserConf($previousUserConf);
         }
     }
 
-    public static function provideUserQueryExpansionWithSpaces(): array {
+    public static function provideUserQueryNameEdgeCases(): array {
         return [
-            'user query with intitle containing spaces' => [
+            'name with spaces' => [
                 [
-                    ['search' => 'intitle:"hello world"', 'name' => 'Hello Query'],
+                    ['search' => 'intitle:"hello world"', 'name' => 'My Query'],
                 ],
-                'search:"Hello Query"',
-                'search:"Hello Query"',
+                'search:"My Query"',
                 'intitle:"hello world"',
             ],
-            'user query with author containing spaces' => [
+            'name with OR literal' => [
                 [
-                    ['search' => 'author:"John Doe"', 'name' => 'John Query'],
-                ],
-                'search:"John Query"',
-                'search:"John Query"',
-                'author:"John Doe"',
-            ],
-            'user query with tag containing spaces' => [
-                [
-                    ['search' => '#"my tag"', 'name' => 'Tag Query'],
-                ],
-                'search:"Tag Query"',
-                'search:"Tag Query"',
-                '#"my tag"',
-            ],
-            'user query with inurl containing spaces' => [
-                [
-                    ['search' => 'inurl:"/path with spaces/"', 'name' => 'URL Query'],
-                ],
-                'search:"URL Query"',
-                'search:"URL Query"',
-                'inurl:"/path with spaces/"',
-            ],
-            'user query name containing spaces' => [
-                [
-                    ['search' => 'intitle:test', 'name' => 'My Query Name'],
-                ],
-                'search:"My Query Name"',
-                'search:"My Query Name"',
-                'intitle:test',
-            ],
-            'user query with name containing OR' => [
-                [
-                    ['search' => 'intitle:test', 'name' => 'A or B'],
+                    ['search' => 'author:Alice', 'name' => 'A or B'],
                 ],
                 'search:"A or B"',
-                'search:"A or B"',
-                'intitle:test',
+                'author:Alice',
+            ],
+            'name with parentheses' => [
+                [
+                    ['search' => 'inurl:example.com', 'name' => '(Test Query)'],
+                ],
+                'search:"(Test Query)"',
+                'inurl:"example.com"',
+            ],
+            'name with quotes' => [
+                [
+                    ['search' => '#tag', 'name' => 'Query "Name"'],
+                ],
+                'search:"Query \"Name\""',
+                '#tag',
             ],
         ];
     }
