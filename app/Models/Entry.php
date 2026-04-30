@@ -919,13 +919,13 @@ class FreshRSS_Entry extends Minz_Model {
 
 	/**
 	 * @param string $url Overridden URL. Will default to the entry URL.
-	 * @throws Minz_Exception
+	 * @return array{0:string,1:string} Tuple of (content, error_message). On success, content is non-empty string and error_message is empty. On failure, content is empty and error_message contains the failure reason.
 	 */
-	public function getContentByParsing(string $url = '', int $maxRedirs = 4): string {
+	public function getContentByParsingWithResult(string $url = '', int $maxRedirs = 4): array {
 		$url = $url ?: htmlspecialchars_decode($this->link(), ENT_QUOTES);
 		$feed = $this->feed();
 		if ($url === '' || $feed === null || $feed->pathEntries() === '') {
-			return '';
+			return ['', ''];
 		}
 
 		$conditions = $feed->attributeArray('path_entries_conditions') ?? [];
@@ -943,13 +943,30 @@ class FreshRSS_Entry extends Minz_Model {
 				}
 			}
 			if (!$found) {
-				return '';
+				return ['', ''];
 			}
 		}
 
 		$cachePath = $feed->cacheFilename($url . '#' . $feed->pathEntries());
 		$response = FreshRSS_http_Util::httpGet($url, $cachePath, 'html', $feed->attributes(), $feed->curlOptions());
 		$html = $response['body'];
+		if ($response['fail'] || $html === '') {
+			$status = $response['status'] ?? 0;
+			$error = $response['error'] ?? '';
+			if ($status === 404) {
+				$errorMsg = 'HTTP 404 Not Found';
+			} elseif ($status >= 400) {
+				$errorMsg = 'HTTP ' . $status . ' Error';
+			} elseif (str_contains($error, 'timeout') || str_contains($error, 'Connection timed out')) {
+				$errorMsg = 'Connection timeout';
+			} elseif ($error !== '') {
+				$errorMsg = 'HTTP error: ' . $error;
+			} else {
+				$errorMsg = 'Failed to fetch content (status: ' . $status . ')';
+			}
+			return ['', $errorMsg . ' for URL: ' . \SimplePie\Misc::url_remove_credentials($url)];
+		}
+
 		if ($html !== '') {
 			$doc = new DOMDocument();
 			$doc->loadHTML($html, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
@@ -966,7 +983,7 @@ class FreshRSS_Entry extends Minz_Model {
 						$refresh = preg_replace('/^[0-9.; ]*\s*(url\s*=)?\s*/i', '', trim($meta->getAttribute('content')));
 						$refresh = is_string($refresh) ? \SimplePie\Misc::absolutize_url($refresh, $url) : false;
 						if ($refresh != false && $refresh !== $url) {
-							return $this->getContentByParsing($refresh, $maxRedirs - 1);
+							return $this->getContentByParsingWithResult($refresh, $maxRedirs - 1);
 						}
 					}
 				}
@@ -1051,10 +1068,27 @@ class FreshRSS_Entry extends Minz_Model {
 				}
 			}
 
-			return trim($html);
-		} else {
-			throw new Minz_Exception();
+			$result = trim($html);
+			if ($result === '') {
+				return ['', 'No content found for CSS selector "' . $feed->pathEntries() . '" in URL: ' . \SimplePie\Misc::url_remove_credentials($url)];
+			}
+			return [$result, ''];
 		}
+
+		return ['', ''];
+	}
+
+	/**
+	 * @param string $url Overridden URL. Will default to the entry URL.
+	 * @throws Minz_Exception
+	 * @deprecated Use getContentByParsingWithResult() instead for better error handling
+	 */
+	public function getContentByParsing(string $url = '', int $maxRedirs = 4): string {
+		[$content, $error] = $this->getContentByParsingWithResult($url, $maxRedirs);
+		if ($content === '' && $error !== '') {
+			throw new Minz_Exception($error);
+		}
+		return $content;
 	}
 
 	/**
@@ -1074,32 +1108,30 @@ class FreshRSS_Entry extends Minz_Model {
 				// l’article existe déjà en BDD, en se contente de recharger ce contenu
 				$this->content = $entry->content(false);
 			} else {
-				try {
-					// The article is not yet in the database, so let’s fetch it
-					$fullContent = $this->getContentByParsing();
-					if ('' !== $fullContent) {
-						$fullContent = "<!-- FULLCONTENT start //-->{$fullContent}<!-- FULLCONTENT end //-->";
-						$originalContent = $this->originalContent();
-						switch ($feed->attributeString('content_action')) {
-							case 'prepend':
-								$this->_attribute('original_content');
-								$this->content = $fullContent . $originalContent;
-								break;
-							case 'append':
-								$this->_attribute('original_content');
-								$this->content = $originalContent . $fullContent;
-								break;
-							case 'replace':
-							default:
-								$this->_attribute('original_content', $originalContent);
-								$this->content = $fullContent;
-								break;
-						}
-						return true;
+				// The article is not yet in the database, so let's fetch full content
+				[$fullContent, $errorMsg] = $this->getContentByParsingWithResult();
+				if ('' !== $fullContent) {
+					$fullContent = "<!-- FULLCONTENT start //-->{$fullContent}<!-- FULLCONTENT end //-->";
+					$originalContent = $this->originalContent();
+					switch ($feed->attributeString('content_action')) {
+						case 'prepend':
+							$this->_attribute('original_content');
+							$this->content = $fullContent . $originalContent;
+							break;
+						case 'append':
+							$this->_attribute('original_content');
+							$this->content = $originalContent . $fullContent;
+							break;
+						case 'replace':
+						default:
+							$this->_attribute('original_content', $originalContent);
+							$this->content = $fullContent;
+							break;
 					}
-				} catch (Exception $e) {
-					// rien à faire, on garde l’ancien contenu(requête a échoué)
-					Minz_Log::warning($e->getMessage());
+					return true;
+				} elseif ($errorMsg !== '') {
+					Minz_Log::warning('Failed to fetch full article content: ' . $errorMsg .
+						' [entry: ' . $this->title() . '] [feed: ' . $feed->name() . ']');
 				}
 			}
 		} elseif (trim($feed->attributeString('path_entries_filter') ?? '') !== '') {
