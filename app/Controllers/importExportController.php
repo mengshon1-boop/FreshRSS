@@ -52,12 +52,18 @@ class FreshRSS_importExport_Controller extends FreshRSS_ActionController {
 	}
 
 	/**
+	 * @param array{
+	 *     added: list<string>,
+	 *     skipped_duplicate_in_opml: list<string>,
+	 *     skipped_already_exists: list<string>,
+	 *     failed: list<string>,
+	 * }|null $results Optional reference to receive detailed import results.
 	 * @throws FreshRSS_Zip_Exception
 	 * @throws FreshRSS_ZipMissing_Exception
 	 * @throws Minz_ConfigurationNamespaceException
 	 * @throws Minz_PDOConnectionException
 	 */
-	public function importFile(string $name, string $path, ?string $username = null): bool {
+	public function importFile(string $name, string $path, ?string $username = null, ?array &$results = null): bool {
 		self::minimumMemory(256);
 
 		$this->entryDAO = FreshRSS_Factory::createEntryDao($username);
@@ -104,6 +110,16 @@ class FreshRSS_importExport_Controller extends FreshRSS_ActionController {
 		// And finally all other files.
 		$ok = true;
 
+		// Initialize results array if needed
+		if ($results !== null) {
+			$results = [
+				FreshRSS_Import_Service::RESULT_ADDED => [],
+				FreshRSS_Import_Service::RESULT_SKIPPED_DUPLICATE_IN_OPML => [],
+				FreshRSS_Import_Service::RESULT_SKIPPED_ALREADY_EXISTS => [],
+				FreshRSS_Import_Service::RESULT_FAILED => [],
+			];
+		}
+
 		$importService = new FreshRSS_Import_Service($username);
 
 		foreach ($list_files['opml'] as $opml_file) {
@@ -118,6 +134,27 @@ class FreshRSS_importExport_Controller extends FreshRSS_ActionController {
 				} else {
 					Minz_Log::warning('Error during OPML import');
 				}
+			}
+
+			// Aggregate results from this OPML file
+			if ($results !== null) {
+				$fileResults = $importService->getImportResults();
+				$results[FreshRSS_Import_Service::RESULT_ADDED] = array_merge(
+					$results[FreshRSS_Import_Service::RESULT_ADDED],
+					$fileResults[FreshRSS_Import_Service::RESULT_ADDED]
+				);
+				$results[FreshRSS_Import_Service::RESULT_SKIPPED_DUPLICATE_IN_OPML] = array_merge(
+					$results[FreshRSS_Import_Service::RESULT_SKIPPED_DUPLICATE_IN_OPML],
+					$fileResults[FreshRSS_Import_Service::RESULT_SKIPPED_DUPLICATE_IN_OPML]
+				);
+				$results[FreshRSS_Import_Service::RESULT_SKIPPED_ALREADY_EXISTS] = array_merge(
+					$results[FreshRSS_Import_Service::RESULT_SKIPPED_ALREADY_EXISTS],
+					$fileResults[FreshRSS_Import_Service::RESULT_SKIPPED_ALREADY_EXISTS]
+				);
+				$results[FreshRSS_Import_Service::RESULT_FAILED] = array_merge(
+					$results[FreshRSS_Import_Service::RESULT_FAILED],
+					$fileResults[FreshRSS_Import_Service::RESULT_FAILED]
+				);
 			}
 		}
 		foreach ($list_files['json_starred'] as $article_file) {
@@ -183,8 +220,9 @@ class FreshRSS_importExport_Controller extends FreshRSS_ActionController {
 		}
 
 		$error = false;
+		$results = null;
 		try {
-			$error = !$this->importFile($file['name'], $file['tmp_name']);
+			$error = !$this->importFile($file['name'], $file['tmp_name'], results: $results);
 		} catch (FreshRSS_ZipMissing_Exception) {
 			Minz_Request::bad(
 				_t('feedback.import_export.no_zip_extension'),
@@ -198,12 +236,63 @@ class FreshRSS_importExport_Controller extends FreshRSS_ActionController {
 			);
 		}
 
-		// And finally, we get import status and redirect to the home page
-		$content_notif = $error === true ? _t('feedback.import_export.feeds_imported_with_errors') : _t('feedback.import_export.feeds_imported');
+		// Build detailed notification message with import results
+		$content_notif = $this->buildImportNotification($results, $error);
 		Minz_Request::good(
 			$content_notif,
 			showNotification: FreshRSS_Context::userConf()->good_notification_timeout > 0
 		);
+	}
+
+	/**
+	 * Build a detailed notification message from import results.
+	 *
+	 * @param array{
+	 *     added: list<string>,
+	 *     skipped_duplicate_in_opml: list<string>,
+	 *     skipped_already_exists: list<string>,
+	 *     failed: list<string>,
+	 * }|null $results
+	 */
+	private function buildImportNotification(?array $results, bool $has_errors): string {
+		if ($results === null) {
+			return $has_errors ? _t('feedback.import_export.feeds_imported_with_errors') : _t('feedback.import_export.feeds_imported');
+		}
+
+		$count_added = count($results[FreshRSS_Import_Service::RESULT_ADDED]);
+		$count_skipped_opml = count($results[FreshRSS_Import_Service::RESULT_SKIPPED_DUPLICATE_IN_OPML]);
+		$count_skipped_exists = count($results[FreshRSS_Import_Service::RESULT_SKIPPED_ALREADY_EXISTS]);
+		$count_failed = count($results[FreshRSS_Import_Service::RESULT_FAILED]);
+
+		$parts = [];
+
+		if ($count_added > 0) {
+			$parts[] = sprintf(ngettext('%d feed added', '%d feeds added', $count_added), $count_added);
+		}
+
+		if ($count_skipped_opml > 0) {
+			$parts[] = sprintf(ngettext('%d duplicate in OPML skipped', '%d duplicates in OPML skipped', $count_skipped_opml), $count_skipped_opml);
+		}
+
+		if ($count_skipped_exists > 0) {
+			$parts[] = sprintf(ngettext('%d already subscribed', '%d already subscribed', $count_skipped_exists), $count_skipped_exists);
+		}
+
+		if ($count_failed > 0) {
+			$parts[] = sprintf(ngettext('%d failed to import', '%d failed to import', $count_failed), $count_failed);
+		}
+
+		if (empty($parts)) {
+			return _t('feedback.import_export.feeds_imported');
+		}
+
+		$summary = implode(', ', $parts);
+
+		if ($count_failed > 0 || $has_errors) {
+			return $summary . '. ' . _t('feedback.import_export.feeds_imported_with_errors');
+		}
+
+		return $summary . '. ' . _t('feedback.import_export.feeds_imported');
 	}
 
 	/**
