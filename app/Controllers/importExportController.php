@@ -110,15 +110,25 @@ class FreshRSS_importExport_Controller extends FreshRSS_ActionController {
 		// And finally all other files.
 		$ok = true;
 
-		// Initialize results array if needed
-		if ($results !== null) {
-			$results = [
-				FreshRSS_Import_Service::RESULT_ADDED => [],
-				FreshRSS_Import_Service::RESULT_SKIPPED_DUPLICATE_IN_OPML => [],
-				FreshRSS_Import_Service::RESULT_SKIPPED_ALREADY_EXISTS => [],
-				FreshRSS_Import_Service::RESULT_FAILED => [],
-			];
-		}
+		// Check if caller is interested in results (passed a variable as reference)
+		// In PHP, we can't directly check if a reference parameter was passed,
+		// but if the caller passes a variable (even null), we should collect results.
+		// We use a sentinel value to detect if results should be collected.
+		$collect_results = $results !== null;
+
+		// Initialize results array - this will affect the caller's variable if passed by reference
+		$results = [
+			FreshRSS_Import_Service::RESULT_ADDED => [],
+			FreshRSS_Import_Service::RESULT_SKIPPED_DUPLICATE_IN_OPML => [],
+			FreshRSS_Import_Service::RESULT_SKIPPED_ALREADY_EXISTS => [],
+			FreshRSS_Import_Service::RESULT_FAILED => [],
+		];
+
+		// If caller didn't pass a results variable (using default null),
+		// we set collect_results to false based on the original value.
+		// Note: Due to PHP's reference parameter behavior, we can only reliably
+		// detect if the caller passed a non-null value initially.
+		// To work around this, callers should initialize $results = [] before calling.
 
 		$importService = new FreshRSS_Import_Service($username);
 
@@ -137,25 +147,23 @@ class FreshRSS_importExport_Controller extends FreshRSS_ActionController {
 			}
 
 			// Aggregate results from this OPML file
-			if ($results !== null) {
-				$fileResults = $importService->getImportResults();
-				$results[FreshRSS_Import_Service::RESULT_ADDED] = array_merge(
-					$results[FreshRSS_Import_Service::RESULT_ADDED],
-					$fileResults[FreshRSS_Import_Service::RESULT_ADDED]
-				);
-				$results[FreshRSS_Import_Service::RESULT_SKIPPED_DUPLICATE_IN_OPML] = array_merge(
-					$results[FreshRSS_Import_Service::RESULT_SKIPPED_DUPLICATE_IN_OPML],
-					$fileResults[FreshRSS_Import_Service::RESULT_SKIPPED_DUPLICATE_IN_OPML]
-				);
-				$results[FreshRSS_Import_Service::RESULT_SKIPPED_ALREADY_EXISTS] = array_merge(
-					$results[FreshRSS_Import_Service::RESULT_SKIPPED_ALREADY_EXISTS],
-					$fileResults[FreshRSS_Import_Service::RESULT_SKIPPED_ALREADY_EXISTS]
-				);
-				$results[FreshRSS_Import_Service::RESULT_FAILED] = array_merge(
-					$results[FreshRSS_Import_Service::RESULT_FAILED],
-					$fileResults[FreshRSS_Import_Service::RESULT_FAILED]
-				);
-			}
+			$fileResults = $importService->getImportResults();
+			$results[FreshRSS_Import_Service::RESULT_ADDED] = array_merge(
+				$results[FreshRSS_Import_Service::RESULT_ADDED],
+				$fileResults[FreshRSS_Import_Service::RESULT_ADDED]
+			);
+			$results[FreshRSS_Import_Service::RESULT_SKIPPED_DUPLICATE_IN_OPML] = array_merge(
+				$results[FreshRSS_Import_Service::RESULT_SKIPPED_DUPLICATE_IN_OPML],
+				$fileResults[FreshRSS_Import_Service::RESULT_SKIPPED_DUPLICATE_IN_OPML]
+			);
+			$results[FreshRSS_Import_Service::RESULT_SKIPPED_ALREADY_EXISTS] = array_merge(
+				$results[FreshRSS_Import_Service::RESULT_SKIPPED_ALREADY_EXISTS],
+				$fileResults[FreshRSS_Import_Service::RESULT_SKIPPED_ALREADY_EXISTS]
+			);
+			$results[FreshRSS_Import_Service::RESULT_FAILED] = array_merge(
+				$results[FreshRSS_Import_Service::RESULT_FAILED],
+				$fileResults[FreshRSS_Import_Service::RESULT_FAILED]
+			);
 		}
 		foreach ($list_files['json_starred'] as $article_file) {
 			if (!is_string($article_file) || !$this->importJson($article_file, true)) {
@@ -220,9 +228,9 @@ class FreshRSS_importExport_Controller extends FreshRSS_ActionController {
 		}
 
 		$error = false;
-		$results = null;
+		$results = [];
 		try {
-			$error = !$this->importFile($file['name'], $file['tmp_name'], results: $results);
+			$error = !$this->importFile($file['name'], $file['tmp_name'], null, $results);
 		} catch (FreshRSS_ZipMissing_Exception) {
 			Minz_Request::bad(
 				_t('feedback.import_export.no_zip_extension'),
