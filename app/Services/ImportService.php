@@ -6,12 +6,28 @@ declare(strict_types=1);
  */
 class FreshRSS_Import_Service {
 
+	public const RESULT_ADDED = 'added';
+	public const RESULT_SKIPPED_DUPLICATE_IN_OPML = 'skipped_duplicate_in_opml';
+	public const RESULT_SKIPPED_ALREADY_EXISTS = 'skipped_already_exists';
+	public const RESULT_FAILED = 'failed';
+
 	private readonly FreshRSS_CategoryDAO $catDAO;
 
 	private readonly FreshRSS_FeedDAO $feedDAO;
 
 	/** true if success, false otherwise */
 	private bool $lastStatus;
+
+	/** @var array<string, self::RESULT_*> $feedResults Mapping of feed URL to its import result */
+	private array $feedResults = [];
+
+	/** @var array<int, list<string>> $categorizedFeeds Mapping of result type to list of feed URLs */
+	private array $categorizedFeeds = [
+		self::RESULT_ADDED => [],
+		self::RESULT_SKIPPED_DUPLICATE_IN_OPML => [],
+		self::RESULT_SKIPPED_ALREADY_EXISTS => [],
+		self::RESULT_FAILED => [],
+	];
 
 	/**
 	 * Initialize the service for the given user.
@@ -27,6 +43,56 @@ class FreshRSS_Import_Service {
 	}
 
 	/**
+	 * Get the detailed import results.
+	 *
+	 * @return array{
+	 *     added: list<string>,
+	 *     skipped_duplicate_in_opml: list<string>,
+	 *     skipped_already_exists: list<string>,
+	 *     failed: list<string>,
+	 * }
+	 */
+	public function getImportResults(): array {
+		return [
+			self::RESULT_ADDED => $this->categorizedFeeds[self::RESULT_ADDED],
+			self::RESULT_SKIPPED_DUPLICATE_IN_OPML => $this->categorizedFeeds[self::RESULT_SKIPPED_DUPLICATE_IN_OPML],
+			self::RESULT_SKIPPED_ALREADY_EXISTS => $this->categorizedFeeds[self::RESULT_SKIPPED_ALREADY_EXISTS],
+			self::RESULT_FAILED => $this->categorizedFeeds[self::RESULT_FAILED],
+		];
+	}
+
+	/**
+	 * Get the count of feeds in each result category.
+	 *
+	 * @return array{
+	 *     added: int,
+	 *     skipped_duplicate_in_opml: int,
+	 *     skipped_already_exists: int,
+	 *     failed: int,
+	 * }
+	 */
+	public function getImportCounts(): array {
+		return [
+			self::RESULT_ADDED => count($this->categorizedFeeds[self::RESULT_ADDED]),
+			self::RESULT_SKIPPED_DUPLICATE_IN_OPML => count($this->categorizedFeeds[self::RESULT_SKIPPED_DUPLICATE_IN_OPML]),
+			self::RESULT_SKIPPED_ALREADY_EXISTS => count($this->categorizedFeeds[self::RESULT_SKIPPED_ALREADY_EXISTS]),
+			self::RESULT_FAILED => count($this->categorizedFeeds[self::RESULT_FAILED]),
+		];
+	}
+
+	/**
+	 * Record the result for a feed.
+	 *
+	 * @param string $url The feed URL.
+	 * @param self::RESULT_* $result The result type.
+	 */
+	private function recordFeedResult(string $url, string $result): void {
+		$clean_url = \SimplePie\Misc::url_remove_credentials($url);
+		$this->feedResults[$clean_url] = $result;
+		$this->categorizedFeeds[$result][] = $clean_url;
+	}
+
+	/**
 	 * This method parses and imports an OPML file.
 	 *
 	 * @param string $opml_file the OPML file content.
@@ -38,6 +104,14 @@ class FreshRSS_Import_Service {
 			@set_time_limit(300);
 		}
 		$this->lastStatus = true;
+		$this->feedResults = [];
+		$this->categorizedFeeds = [
+			self::RESULT_ADDED => [],
+			self::RESULT_SKIPPED_DUPLICATE_IN_OPML => [],
+			self::RESULT_SKIPPED_ALREADY_EXISTS => [],
+			self::RESULT_FAILED => [],
+		];
+
 		$opml_array = [];
 		try {
 			$libopml = new \marienfressinaud\LibOpml\LibOpml(strict: false);
@@ -75,7 +149,30 @@ class FreshRSS_Import_Service {
 		// feeds elements indexed by their categories names.
 		[$categories_elements, $categories_to_feeds] = $this->loadFromOutlines($opml_array['body'], '');
 
+		// Deduplicate feeds by URL within the same OPML - keep only the first occurrence
+		$seen_urls = [];
+		$deduped_categories_to_feeds = [];
 		foreach ($categories_to_feeds as $category_name => $feeds_elements) {
+			$deduped_feeds = [];
+			foreach ($feeds_elements as $feed_element) {
+				$url = Minz_Helper::htmlspecialchars_utf8($feed_element['xmlUrl'] ?? '');
+				if ($url === '') {
+					continue;
+				}
+				$clean_url = \SimplePie\Misc::url_remove_credentials($url);
+				if (isset($seen_urls[$clean_url])) {
+					$this->recordFeedResult($url, self::RESULT_SKIPPED_DUPLICATE_IN_OPML);
+				} else {
+					$seen_urls[$clean_url] = true;
+					$deduped_feeds[] = $feed_element;
+				}
+			}
+			if (!empty($deduped_feeds)) {
+				$deduped_categories_to_feeds[$category_name] = $deduped_feeds;
+			}
+		}
+
+		foreach ($deduped_categories_to_feeds as $category_name => $feeds_elements) {
 			$category_element = $categories_elements[$category_name] ?? null;
 
 			$category = null;
@@ -122,10 +219,10 @@ class FreshRSS_Import_Service {
 					break;
 				}
 
-				if ($this->createFeed($feed_element, $category, $dry_run) !== null) {
-					// TODO what if the feed already exists in the database?
+				$result = $this->createFeed($feed_element, $category, $dry_run);
+				if ($result['status'] === self::RESULT_ADDED) {
 					$nb_feeds++;
-				} else {
+				} elseif ($result['status'] === self::RESULT_FAILED) {
 					$this->lastStatus = false;
 				}
 			}
@@ -138,9 +235,9 @@ class FreshRSS_Import_Service {
 	 * @param array<string,string> $feed_elt An OPML element (must be a feed element).
 	 * @param FreshRSS_Category $category The category to associate to the feed.
 	 * @param bool $dry_run true to not create the feed in database.
-	 * @return FreshRSS_Feed|null The created feed, or null if it failed.
+	 * @return array{status: self::RESULT_*, feed: FreshRSS_Feed|null} An array with the result status and the feed (if successful).
 	 */
-	private function createFeed(array $feed_elt, FreshRSS_Category $category, bool $dry_run): ?FreshRSS_Feed {
+	private function createFeed(array $feed_elt, FreshRSS_Category $category, bool $dry_run): array {
 		$url = Minz_Helper::htmlspecialchars_utf8($feed_elt['xmlUrl']);
 		$name = $feed_elt['text'] ?? $feed_elt['title'] ?? '';
 		$name = Minz_Helper::htmlspecialchars_utf8($name);
@@ -334,19 +431,34 @@ class FreshRSS_Import_Service {
 			if ($dry_run) {
 				if ($feed !== null) {
 					$category->addFeed($feed);
+					// For dry run, we don't check if it exists in DB
+					$this->recordFeedResult($url, self::RESULT_ADDED);
+					return ['status' => self::RESULT_ADDED, 'feed' => $feed];
 				}
-				return $feed;
+				$this->recordFeedResult($url, self::RESULT_FAILED);
+				return ['status' => self::RESULT_FAILED, 'feed' => null];
 			}
 
 			if ($feed !== null) {
+				// Check if feed already exists in database
+				$existing_feed = $this->feedDAO->searchByUrl($feed->url());
+				if ($existing_feed !== null) {
+					// Feed already exists - skip it
+					$this->recordFeedResult($url, self::RESULT_SKIPPED_ALREADY_EXISTS);
+					return ['status' => self::RESULT_SKIPPED_ALREADY_EXISTS, 'feed' => $existing_feed];
+				}
+
 				// addFeedObject checks if feed is already in DB
 				$id = $this->feedDAO->addFeedObject($feed);
 				if ($id == false) {
 					$this->lastStatus = false;
+					$this->recordFeedResult($url, self::RESULT_FAILED);
+					return ['status' => self::RESULT_FAILED, 'feed' => null];
 				} else {
 					$feed->_id($id);
 					$category->addFeed($feed);
-					return $feed;
+					$this->recordFeedResult($url, self::RESULT_ADDED);
+					return ['status' => self::RESULT_ADDED, 'feed' => $feed];
 				}
 			}
 		} catch (FreshRSS_Feed_Exception $e) {
@@ -356,7 +468,8 @@ class FreshRSS_Import_Service {
 
 		$clean_url = \SimplePie\Misc::url_remove_credentials($url);
 		self::log("Cannot create {$clean_url} feed in category {$category->name()}");
-		return null;
+		$this->recordFeedResult($url, self::RESULT_FAILED);
+		return ['status' => self::RESULT_FAILED, 'feed' => null];
 	}
 
 	/**
